@@ -281,7 +281,9 @@ impl PackText {
     ) -> Option<Self> {
         let name = kind.name();
         let gui = kind == Kind::Fill;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // A pack's shader is untrusted: the backend failing to compile it is an internal error.
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let module = |label: &str, module: &naga::Module| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -396,7 +398,8 @@ impl PackText {
         let fills = gui
             .then(|| Some([create(super::GUI_INVERT)?, create(super::GUI_ADDITIVE)?]))
             .flatten();
-        if let Some(e) = pollster::block_on(scope.pop()) {
+        let internal = pollster::block_on(internal.pop());
+        if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
             log::warn!("the resource pack's {name} shader is not used: {e}");
             return None;
         }

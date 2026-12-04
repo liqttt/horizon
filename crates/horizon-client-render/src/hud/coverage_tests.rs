@@ -1073,3 +1073,85 @@ fn loaded_gui_textured_blit_samples_and_rescales_the_original_inventory_texture(
         ),
     );
 }
+
+#[test]
+fn untranslatable_core_model_shader_does_not_panic() {
+    use crate::gfx::core_models::{Gui, ModelShaders, texture};
+    use horizon_assets::resource_source::{Resource, ResourceSource};
+
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Gpu::new() else { return };
+    let vertex = r#"
+in vec3 Position;
+void main() {
+    gl_Position = vec4(Position, 1.0);
+}
+"#;
+    // `inverse` triggers `HLSL: Unimplemented("write_expr_math Inverse")` in naga's HLSL backend.
+    let fragment = r#"
+uniform mat3 IViewRotMat;
+out vec4 fragColor;
+void main() {
+    mat3 m = inverse(IViewRotMat);
+    fragColor = vec4(m[0], 1.0);
+}
+"#;
+    let pack = ResourceSource::indexed(
+        [
+            (
+                "assets/minecraft/shaders/core/item.vsh".into(),
+                Resource::bytes(vertex.as_bytes().to_vec()),
+            ),
+            (
+                "assets/minecraft/shaders/core/item.fsh".into(),
+                Resource::bytes(fragment.as_bytes().to_vec()),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let mut atlas = HudAtlas::boot();
+    atlas.model_shaders = ModelShaders::load(&pack, &ResourceSource::indexed(Default::default()));
+    atlas.width = 4;
+    atlas.height = 1;
+    let rect = Rect {
+        u0: 0.0,
+        u1: 1.0,
+        v0: 0.0,
+        v1: 1.0,
+        w: 1,
+        h: 1,
+    };
+    atlas.sprites.insert(MISSING_SPRITE.to_string(), rect);
+    let layouts = [("missingno".into(), rect)].into_iter().collect();
+    let image = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 4,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let light = texture(&gpu.device, "synthetic lightmap", [16, 16]);
+    let light_view = light.create_view(&Default::default());
+    let sampler = gpu.device.create_sampler(&Default::default());
+
+    // Must fall back cleanly (returning `None` on backends that fail translation) instead of panicking.
+    let _ = Gui::new(
+        &gpu.device,
+        &gpu.queue,
+        hud_coverage::HUD_FORMAT,
+        true,
+        &image,
+        &atlas,
+        &layouts,
+        [[glam::Vec3::Z; 2]; 2],
+        (&light_view, &sampler),
+    );
+}

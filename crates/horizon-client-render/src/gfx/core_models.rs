@@ -411,7 +411,9 @@ impl Resources {
         coverage: bool,
     ) -> Option<super::hud_coverage::Pipeline> {
         let label = Some("Resource pack core model program");
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // A pack's shader is untrusted: the backend failing to compile it is an internal error.
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let module = |source: &naga::Module| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label,
@@ -468,7 +470,8 @@ impl Resources {
             wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(program.fragment.clone())),
             coverage,
         );
-        if let Some(error) = pollster::block_on(scope.pop()) {
+        let internal = pollster::block_on(internal.pop());
+        if let Some(error) = internal.or(pollster::block_on(validation.pop())) {
             log::warn!("resource pack model pipeline is not used: {error}");
             return None;
         }
