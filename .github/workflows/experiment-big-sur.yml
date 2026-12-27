@@ -1,0 +1,75 @@
+# Experiment, not for main: an Intel launcher for macOS 11 (Big Sur). GPUI's precompiled Metal library needs
+# macOS 12, so this build compiles the shaders on the player's Mac. Ad hoc signed; no Microsoft sign-in.
+name: experiment big sur launcher
+on:
+  push:
+    branches: [experiment/big-sur-launcher]
+permissions:
+  contents: read
+concurrency:
+  group: big-sur-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: launcher
+    shell: bash
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: stable
+          targets: x86_64-apple-darwin
+      - run: cargo build --release --locked --target x86_64-apple-darwin --features gpui_platform/runtime_shaders
+      - name: Package
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/dmg" && "$RUNNER_TEMP/dmg/bin/pip" install --quiet dmgbuild==1.6.5
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          DMGBUILD="$RUNNER_TEMP/dmg/bin/dmgbuild" ../packaging/macos/package.sh target/x86_64-apple-darwin/release/horizon-launcher "$version" out x64
+          plutil -p out/Horizon.app/Contents/Info.plist | grep -A3 -E 'LSMinimum|LSEnvironment'
+          rm -rf out/Horizon.app
+          (cd out && shasum -a 256 *.zip *.dmg | tee SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-launcher-big-sur-x64-experimental
+          path: launcher/out/*
+          retention-days: 14
+      - name: No macOS 12 shader library, and an old enough deployment target
+        run: |
+          set -euo pipefail
+          bin=target/x86_64-apple-darwin/release/horizon-launcher
+          otool -l "$bin" | grep -A4 -E 'LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION'
+          if LC_ALL=C grep -a -q 'air64-apple-macosx' "$bin"; then echo "::error::a precompiled Metal library is still inside"; exit 1; fi
+      - name: The shaders compile as Metal 2.3, Big Sur's version
+        run: |
+          set -euo pipefail
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          shaders=$(find target/x86_64-apple-darwin/release/build -name stitched_shaders.metal | head -1)
+          [[ -n "$shaders" ]]
+          xcrun -sdk macosx metal -std=macos-metal2.3 -mmacosx-version-min=11.0 -c "$shaders" -o "$RUNNER_TEMP/shaders.air"
+  test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: stable
+          targets: x86_64-apple-darwin
+      - name: Launcher tests in a scratch home
+        run: |
+          set -euo pipefail
+          s=$(cd "$(mktemp -d)" && pwd -P)
+          export HORIZON_LAUNCHER_HOME="$s/launcher" HORIZON_HOME="$s/game" HORIZON_LAUNCHER_LOCATION_FILE="$s/location.json"
+          export XDG_DATA_HOME="$s/data" XDG_CONFIG_HOME="$s/config" HORIZON_LAUNCHER_TRASH="$s/trash"
+          export HORIZON_LAUNCHER_CLIPBOARD="$s/clipboard" HORIZON_LAUNCHER_DESKTOP="$s/desktop"
+          export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
+          cargo test --release --locked --target x86_64-apple-darwin --features gpui_platform/runtime_shaders
