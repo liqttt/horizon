@@ -67,12 +67,15 @@ enum ContainerTarget<'a> {
 pub(super) struct HopperState {
     pub(super) cooldown: i32,
     ticked: i64,
+    /// It took a part of a dropped stack this tick, which vanilla doesn't count as a move.
+    took_part: bool,
 }
 impl Default for HopperState {
     fn default() -> Self {
         Self {
             cooldown: -1,
             ticked: 0,
+            took_part: false,
         }
     }
 }
@@ -82,7 +85,7 @@ impl HopperState {
     pub(super) fn with_cooldown(cooldown: i32) -> Self {
         Self {
             cooldown,
-            ticked: 0,
+            ..Self::default()
         }
     }
 
@@ -1338,6 +1341,7 @@ impl Game<'_> {
             .or_default();
         state.cooldown = state.cooldown.wrapping_sub(1);
         state.ticked = time;
+        state.took_part = false;
         if state.cooldown > 0 {
             return;
         }
@@ -1359,6 +1363,7 @@ impl Game<'_> {
             && missed
             && !self.world.block_entities.is_asleep(&pos)
             && let Some(hopper) = self.hoppers.get_mut(&self.world.block_entities.stored(pos))
+            && !hopper.took_part
         {
             hopper.cooldown = ticks;
         }
@@ -2335,6 +2340,7 @@ impl Game<'_> {
         // A whole take ends the walk, so the indices stay valid until then.
         for i in meeting {
             let stack = self.dropped[i].stack.clone();
+            let count = stack.count;
             let allowed = hopper_pos.is_none_or(|pos| {
                 self.with_level(|_, level, _| {
                     level.allow_hopper_pickup_item(
@@ -2352,7 +2358,15 @@ impl Game<'_> {
                     self.remove_dropped(i);
                     return true;
                 }
-                Some(rest) => self.dropped[i].stack = rest,
+                Some(rest) => {
+                    if rest.count < count
+                        && let Some(pos) = hopper_pos
+                    {
+                        let pos = self.world.block_entities.stored(pos);
+                        self.hoppers.entry(pos).or_default().took_part = true;
+                    }
+                    self.dropped[i].stack = rest;
+                }
             }
         }
         false
@@ -3145,6 +3159,41 @@ mod brewing_fuel_transfer_tests {
         };
         assert_eq!(run(None), (20, 21), "vanilla looks every tick");
         assert_eq!(run(Some(8)), (3, 25), "ticks 1, 9, 17 and 25");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_hopper_that_took_part_of_a_stack_does_not_wait() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.tick_guards.hopper_miss_cooldown_ticks = Some(8);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            // Room for one stone, three dropped above it, and nowhere to put any.
+            let pos = (8, 64, 8);
+            let state = game.pack.assets.registry.default_state("minecraft:hopper");
+            game.world.set(pos.0, pos.1, pos.2, state.unwrap()).unwrap();
+            let slots = [64, 64, 64, 64, 63].map(|n| Some(ItemStack::new("minecraft:stone", n)));
+            game.world
+                .block_entities
+                .insert(pos, BlockEntity::Chest(slots.to_vec()));
+            game.dropped.push(ItemEntity::new(
+                2,
+                ItemStack::new("minecraft:stone", 3),
+                Vec3::new(8.5, 65.0, 8.5),
+                Vec3::ZERO,
+                0.0,
+            ));
+            let mut tick = || {
+                game.world.game_time += 1;
+                game.tick_hopper(pos);
+                (game.dropped[0].stack.count, game.hopper_cooldown(pos))
+            };
+            assert_eq!(tick(), (2, 0), "it took one and looks again next tick");
+            assert_eq!(tick(), (2, 8), "it is full");
+        });
     }
 
     #[test]
