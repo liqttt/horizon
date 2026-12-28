@@ -748,8 +748,9 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
     20 times a second. An item that arrives meanwhile is taken up to that many ticks later, which shifts the
     timing of hopper clocks and fast sorters. Hoppers Horizon has put to sleep still react at once.
   - `scheduled_ticks_per_tick` (`1024` to `65536`): the most scheduled block ticks, and as many fluid ticks, a
-    level runs in one tick. Vanilla's own limit is 65,536. Ticks past it run in the next ones, oldest first, so
-    below the limit nothing changes, and a machine above it runs slower than in vanilla.
+    level runs in one tick. Vanilla's own limit is 65,536. Ticks past it stay queued and run in the next ones
+    in the usual order, so below the limit nothing changes, and a machine above it runs slower than in vanilla.
+    With region ticking on, the limit is for each region of a level.
 
   ```toml
   [tick_guards]
